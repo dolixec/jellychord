@@ -39,6 +39,31 @@ class CommandTestCase(unittest.IsolatedAsyncioTestCase):
         return queue_ids(self.main.getFlattenedPlayQueue(42))
 
 
+class PlayAutocompleteTests(CommandTestCase):
+    async def test_play_uses_chosen_recording_when_titles_match(self):
+        tracks = [dict(raw_track(char * 32), Name="Same title") for char in ("a", "b")]
+        typed = types.SimpleNamespace(value=" Same ", options={"type": "Soundtrack"})
+        with mock.patch.object(self.main, "searchHelper", mock.AsyncMock(return_value=tracks)) as search:
+            choices = await self.main.playAutocomplete(typed)
+            search.assert_awaited_once_with("Same", searchType="Soundtrack")
+        self.assertEqual(choices[1]["name"], "Track: Artist - Same title")
+        ctx = FakeContext(voice_client=FakeVoiceClient())
+        ctx.defer = mock.AsyncMock()
+        with mock.patch.object(self.main.JF_APICLIENT, "getItemsByIds", mock.AsyncMock(return_value=tracks[1:])) as lookup, \
+                mock.patch.object(self.main, "playHelperGeneric", mock.AsyncMock()) as play:
+            await self.main.play(ctx, choices[1]["value"], "Soundtrack", "next")
+        lookup.assert_awaited_once_with([tracks[1]["Id"]])
+        self.assertEqual(play.await_args.args, (tracks[1], ctx, "next"))
+
+    async def test_no_suggestions_for_empty_input_or_timeout(self):
+        with mock.patch.object(self.main, "searchHelper", mock.AsyncMock(side_effect=TimeoutError)) as search:
+            ctx = types.SimpleNamespace(value=" ", options={})
+            self.assertEqual(await self.main.playAutocomplete(ctx), [])
+            search.assert_not_awaited()
+            ctx.value = "song"
+            self.assertEqual(await self.main.playAutocomplete(ctx), [])
+
+
 class QueueCommandRefusalTests(CommandTestCase):
     """Queue commands refuse without touching the queue, in both modes."""
 

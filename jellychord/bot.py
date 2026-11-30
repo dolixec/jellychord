@@ -3,6 +3,7 @@ import discord.ext
 import aiohttp
 import asyncio
 import random
+import re
 import datetime
 import os
 import math
@@ -128,16 +129,12 @@ bot = JellychordBot()
 '''
 Helper Functions
 '''
+def searchItemTypes(searchType):
+    return {'Soundtrack': ['Audio'], 'Album': ['MusicAlbum']}.get(searchType, ['Audio', 'MusicAlbum'])
+
+
 async def searchHelper(term: str, limit: int = LIMIT, searchType:str = None):
-    if searchType == 'Soundtrack':
-        searchType = ['Audio']
-    elif searchType == 'Album':
-        searchType = ['MusicAlbum']
-    else:
-        searchType = ['Audio', 'MusicAlbum']
-    
-    res = await JF_APICLIENT.search(term, limit, searchType)
-    return res
+    return await JF_APICLIENT.search(term, limit, searchItemTypes(searchType))
 
 # What a Jellyfin request raises when the server can't be reached, times out,
 # answers with an HTTP error (JFAPI calls raise_for_status) or with a body
@@ -1062,16 +1059,41 @@ async def search(ctx: discord.ApplicationContext,
 
         await ctx.respond('Select an item to play:', view=view)
 
+async def playAutocomplete(ctx: discord.AutocompleteContext):
+    term = (ctx.value or '').strip()
+    if not term:
+        return []
+    try:
+        async with asyncio.timeout(2):
+            matches = await searchHelper(term, searchType=(ctx.options or {}).get('type'))
+    except JELLYFIN_ERRORS:
+        return []
+    choices = []
+    for item in matches[:LIMIT]:
+        label = getTrackString(item, showType=True)
+        choices.append(discord.OptionChoice(
+            name=label if len(label) <= 100 else label[:97] + '...',
+            value=f"jf:{item['Id']}",
+        ))
+    return choices
+
+
 @cmdgrp.command()
 async def play(ctx: discord.ApplicationContext,
-               term: discord.Option(str),
+               term: discord.Option(str, autocomplete=playAutocomplete),
                searchtype: discord.Option(str, name='type', choices=['Soundtrack', 'Album'], required=False),
                when: discord.Option(str, choices=WHEN_CHOICES, required=False) = 'last'):
     if await refuseWhenNowInFairplay(ctx, when):
         return
     await ctx.defer(invisible=True)
     try:
-        res = await searchHelper(term, limit=1, searchType=searchtype)
+        selected = re.fullmatch(r'jf:([0-9a-fA-F]{32})', term)
+        if selected:
+            items = await JF_APICLIENT.getItemsByIds([selected[1]])
+            res = [item for item in items if item.get('Type') in searchItemTypes(searchtype)
+                   and item.get('Id') == selected[1]]
+        else:
+            res = await searchHelper(term, limit=1, searchType=searchtype)
     except JELLYFIN_ERRORS:
         await reportJellyfinError(ctx)
         return
