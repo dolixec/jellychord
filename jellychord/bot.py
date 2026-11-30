@@ -156,9 +156,17 @@ def getItemLength(item: dict) -> int:
     ticks = item.get('RunTimeTicks')
     return max(0, ticks // 10000000) if isinstance(ticks, int) else 0
 
+def getDisplayArtists(item: dict) -> list[str]:
+    if artists := item.get("Artists"):
+        return artists
+    if album_artist := item.get("AlbumArtist"):
+        return [album_artist]
+    return []
+
+
 def getItemEntry(item: dict) -> dict:
     return {
-        "Artists": item.get("Artists") or [],
+        "Artists": getDisplayArtists(item),
         "Name": item["Name"],
         "Id": item['Id'],
         "Length": getItemLength(item)
@@ -751,7 +759,7 @@ async def onVoiceStateUpdate(member: discord.Member, before: discord.VoiceState,
 bot.add_listener(onVoiceStateUpdate, 'on_voice_state_update')
 
 
-def getTrackString(item: dict, artistLimit: int = 1, showType: bool = False, showSize: bool = False):
+def getTrackString(item: dict, *, showType: bool = False, showSize: bool = False):
 
     if not showType:
         res = ''
@@ -760,14 +768,9 @@ def getTrackString(item: dict, artistLimit: int = 1, showType: bool = False, sho
     else:
         res = 'Track: '
 
-    artists = item.get("Artists") or []
-    if len(artists) > artistLimit:
-        res += 'Various Artists'
-    elif artists:
-        res += ','.join(artists)
-    
+    artists = getDisplayArtists(item)
     if artists:
-        res += ' - '
+        res += ', '.join(artists) + ' - '
     
     res += item["Name"]
 

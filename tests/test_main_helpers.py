@@ -181,7 +181,8 @@ class MainHelperTests(unittest.IsolatedAsyncioTestCase):
     def test_get_track_string_formats_track_album_and_artist_cases(self):
         track = {
             "Type": "Audio",
-            "Artists": ["The Artist"],
+            "Artists": ["First", "Second"],
+            "AlbumArtist": "Various Artists",
             "Name": "Track",
             "RunTimeTicks": 185_000_0000,
         }
@@ -200,13 +201,18 @@ class MainHelperTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(
             self.main.getTrackString(track, showType=True, showSize=True),
-            "Track: The Artist - Track (03:05)",
+            "Track: First, Second - Track (03:05)",
         )
         self.assertEqual(
-            self.main.getTrackString(album, artistLimit=1, showType=True),
-            "Album: Various Artists - Compilation",
+            self.main.getTrackString(album, showType=True),
+            "Album: First, Second - Compilation",
         )
         self.assertEqual(self.main.getTrackString(no_artist), "Untitled")
+
+    def test_album_artist_fallback_survives_queueing(self):
+        track = {"Id": "1", "Name": "Song", "Artists": [], "AlbumArtist": "Band"}
+        for item in (track, self.main.getItemEntry(track)):
+            self.assertEqual(self.main.getTrackString(item), "Band - Song")
 
     def test_get_item_entry_defaults_missing_artists_and_length(self):
         self.assertEqual(
