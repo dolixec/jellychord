@@ -31,7 +31,7 @@ permissions:
   contents: read
 
 env:
-  IMAGE: ghcr.io/felix920506/jellychord
+  IMAGE: ghcr.io/dolixec/jellychord
 
 jobs:
   tests:
