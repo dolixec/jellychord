@@ -41,12 +41,14 @@ class CommandTestCase(unittest.IsolatedAsyncioTestCase):
 
 class PlayAutocompleteTests(CommandTestCase):
     async def test_play_uses_chosen_recording_when_titles_match(self):
-        tracks = [dict(raw_track(char * 32), Name="Same title") for char in ("a", "b")]
+        tracks = [dict(raw_track(key), Name="Same title", Album=album)
+                  for key, album in (("a" * 32, "Studio"), ("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "Live"))]
         typed = types.SimpleNamespace(value=" Same ", options={"type": "Soundtrack"})
         with mock.patch.object(self.main, "searchHelper", mock.AsyncMock(return_value=tracks)) as search:
             choices = await self.main.playAutocomplete(typed)
             search.assert_awaited_once_with("Same", searchType="Soundtrack")
-        self.assertEqual(choices[1]["name"], "Track: Artist - Same title")
+        self.assertEqual([choice["name"] for choice in choices],
+                         ["Track: Artist - Same title — Studio", "Track: Artist - Same title — Live"])
         ctx = FakeContext(voice_client=FakeVoiceClient())
         ctx.defer = mock.AsyncMock()
         with mock.patch.object(self.main.JF_APICLIENT, "getItemsByIds", mock.AsyncMock(return_value=tracks[1:])) as lookup, \
@@ -54,6 +56,18 @@ class PlayAutocompleteTests(CommandTestCase):
             await self.main.play(ctx, choices[1]["value"], "Soundtrack", "next")
         lookup.assert_awaited_once_with([tracks[1]["Id"]])
         self.assertEqual(play.await_args.args, (tracks[1], ctx, "next"))
+        entry = self.main.getItemEntry(play.await_args.args[0])
+        self.assertEqual(entry["Id"], tracks[1]["Id"])
+        self.assertEqual(self.main.getTrackString(entry), "Artist - Same title — Live")
+
+    async def test_short_choice_names_keep_albums_and_distinguish_identical_metadata(self):
+        track = dict(raw_track("one"), Name="A" * 120, Album="Live")
+        items = [track, dict(track, Id="two"), dict(track, Id="three", Album="Studio")]
+        labels = self.main.searchLabels(items, showType=True)
+        self.assertEqual(len(set(labels)), 3)
+        self.assertTrue(all(len(label) <= 100 for label in labels))
+        self.assertIn("Live", labels[0])
+        self.assertIn("Studio", labels[2])
 
     async def test_no_suggestions_for_empty_input_or_timeout(self):
         with mock.patch.object(self.main, "searchHelper", mock.AsyncMock(side_effect=TimeoutError)) as search:

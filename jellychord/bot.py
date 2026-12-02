@@ -162,12 +162,15 @@ def getDisplayArtists(item: dict) -> list[str]:
 
 
 def getItemEntry(item: dict) -> dict:
-    return {
+    entry = {
         "Artists": getDisplayArtists(item),
         "Name": item["Name"],
         "Id": item['Id'],
         "Length": getItemLength(item)
     }
+    if item.get("Album"):
+        entry["Album"] = item["Album"]
+    return entry
 
 async def playHelperGeneric(item: dict, ctx: discord.ApplicationContext, position: str,
                             announcement: str | None = None):
@@ -352,7 +355,7 @@ async def fetchRadioTracks(state: dict) -> tuple[list[dict], str | None]:
     for track in tracks:
         entry = getItemEntry(track)
         entry['Radio'] = True
-        entry['Album'] = album
+        entry.setdefault('Album', album)
         entries.append(entry)
     return entries, album
 
@@ -756,7 +759,7 @@ async def onVoiceStateUpdate(member: discord.Member, before: discord.VoiceState,
 bot.add_listener(onVoiceStateUpdate, 'on_voice_state_update')
 
 
-def getTrackString(item: dict, *, showType: bool = False, showSize: bool = False):
+def getTrackString(item: dict, *, showType: bool = False, showSize: bool = False, maxLength: int | None = None):
 
     if not showType:
         res = ''
@@ -775,7 +778,30 @@ def getTrackString(item: dict, *, showType: bool = False, showSize: bool = False
     secs = getItemLength(item)
     if showSize and item["Type"] == "Audio" and secs:
         res += f' ({formatTimeSecs(secs, secs >= 3600)})'
-    return res
+    album = item.get("Album") if item.get("Type") != "MusicAlbum" else None
+    if album:
+        if maxLength:
+            # Keep both the track and album visible in Discord's short option labels.
+            album = shortenLabel(album, max(maxLength // 2, maxLength - len(res) - 3))
+            res = shortenLabel(res, maxLength - len(album) - 3)
+        return f'{res} — {album}'
+    return shortenLabel(res, maxLength) if maxLength else res
+
+
+def shortenLabel(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit - 3] + '...'
+
+
+def searchLabels(items, *, showType, showSize=False):
+    labels = [getTrackString(item, showType=showType, showSize=showSize, maxLength=100) for item in items]
+    # Even tracks with identical visible metadata need distinct Discord choice names.
+    duplicates = {label for label in labels if labels.count(label) > 1}
+    for index, label in enumerate(labels):
+        if label in duplicates:
+            suffix = f' [{index + 1}]'
+            labels[index] = getTrackString(items[index], showType=showType, showSize=showSize,
+                                           maxLength=100 - len(suffix)) + suffix
+    return labels
 
 def formatTimeSecs(secs: int, force_hrs: bool = False) -> str:
     s = secs % 60
@@ -850,9 +876,7 @@ class searchDropdown(discord.ui.Select):
         self.items = items
         self.max_values = 1
         self.min_values = 1
-        for i in range(min(len(items), 25)):
-            label = getTrackString(items[i], showType=showType, showSize=True)
-            label = label[:97]+'...' if len(label) > 100 else label
+        for i, label in enumerate(searchLabels(items[:25], showType=showType, showSize=True)):
             self.add_option(label = label, value = str(i))
     
     async def callback(self, interaction: discord.Interaction):
@@ -860,8 +884,9 @@ class searchDropdown(discord.ui.Select):
         # message doesn't cancel its timeout, so on_timeout would otherwise
         # replace "Playing X" with "Selection timed out." later.
         self.view.stop()
-        await interaction.response.edit_message(content=f'Playing {getTrackString(self.items[int(self.values[0])], showType=True)}',view=None)
-        await playHelperGeneric(self.items[int(self.values[0])], self.ctx, self.when)
+        item = self.items[int(self.values[0])]
+        await interaction.response.edit_message(content=f'Playing {getTrackString(item, showType=True)}',view=None)
+        await playHelperGeneric(item, self.ctx, self.when)
 
 class ownerOnlyView(discord.ui.View):
     # For views on public replies: only the user who ran the command may use
@@ -1068,14 +1093,9 @@ async def playAutocomplete(ctx: discord.AutocompleteContext):
             matches = await searchHelper(term, searchType=(ctx.options or {}).get('type'))
     except JELLYFIN_ERRORS:
         return []
-    choices = []
-    for item in matches[:LIMIT]:
-        label = getTrackString(item, showType=True)
-        choices.append(discord.OptionChoice(
-            name=label if len(label) <= 100 else label[:97] + '...',
-            value=f"jf:{item['Id']}",
-        ))
-    return choices
+    items = matches[:LIMIT]
+    return [discord.OptionChoice(name=label, value=f"jf:{item['Id']}")
+            for item, label in zip(items, searchLabels(items, showType=True))]
 
 
 @cmdgrp.command()
@@ -1087,11 +1107,11 @@ async def play(ctx: discord.ApplicationContext,
         return
     await ctx.defer(invisible=True)
     try:
-        selected = re.fullmatch(r'jf:([0-9a-fA-F]{32})', term)
-        if selected:
-            items = await JF_APICLIENT.getItemsByIds([selected[1]])
+        if term.startswith('jf:'):
+            selected = term.removeprefix('jf:')
+            items = await JF_APICLIENT.getItemsByIds([selected]) if re.fullmatch(r'[\w-]{1,97}', selected) else []
             res = [item for item in items if item.get('Type') in searchItemTypes(searchtype)
-                   and item.get('Id') == selected[1]]
+                   and item.get('Id') == selected]
         else:
             res = await searchHelper(term, limit=1, searchType=searchtype)
     except JELLYFIN_ERRORS:
@@ -1126,9 +1146,7 @@ async def nowplaying(ctx: discord.ApplicationContext):
         length = track.get("Length") or 0
         # Length 0 means Jellyfin didn't report one: show the elapsed time only.
         total = formatTimeSecs(length) if length else '--:--'
-        radioTag = ''
-        if track.get('Radio'):
-            radioTag = f' [Radio: {track["Album"]}]' if track.get('Album') else ' [Radio]'
+        radioTag = ' [Radio]' if track.get('Radio') else ''
         await ctx.respond(f'Currently Playing: {getTrackString(track)} {formatTimeSecs(td.seconds, length >= 3600)}/{total}{radioTag}')
     else:
         await ctx.respond('Not Currently Playing')

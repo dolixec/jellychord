@@ -1139,7 +1139,7 @@ class RadioDisplayTests(RadioTestCase):
 
         await self.main.nowplaying(ctx)
 
-        self.assertEqual(ctx.responses[-1], "Currently Playing: Artist - a1 00:05/02:00 [Radio: First Album]")
+        self.assertEqual(ctx.responses[-1], "Currently Playing: Artist - a1 — First Album 00:05/02:00 [Radio]")
 
         self.turn_radio_on()
         await self.next_track(2)
